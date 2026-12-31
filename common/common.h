@@ -418,6 +418,10 @@ struct common_params_speculative {
 
     common_params_speculative_ngram_cache ngram_cache;
 
+    // opt-in: ngram-simple drafts are bounded by size_m, so the recurrent state can roll back the
+    // rejected tail by replay instead of restoring a full checkpoint on every partial acceptance
+    bool ngram_simple_rollback = false;
+
     bool has_dft() const {
         return !draft.mparams.empty();
     }
@@ -436,7 +440,16 @@ struct common_params_speculative {
                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
         });
 
-        return needs_rs_seq ? draft.n_max : 0u;
+        if (needs_rs_seq) {
+            return draft.n_max;
+        }
+
+        if (ngram_simple_rollback &&
+                std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE) != types.end()) {
+            return ngram_simple.size_m;
+        }
+
+        return 0u;
     }
 };
 

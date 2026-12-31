@@ -4628,6 +4628,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.ngram_simple.min_hits = value;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--spec-ngram-simple-rollback"},
+        {"--no-spec-ngram-simple-rollback"},
+        string_format("let ngram-simple use the bounded recurrent rollback (n_rs_seq = size_m) instead of full checkpoints (default: %s)", params.speculative.ngram_simple_rollback ? "enabled" : "disabled"),
+        [](common_params & params, bool value) {
+            params.speculative.ngram_simple_rollback = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--spec-ngram-map-k-size-n"}, "N",
