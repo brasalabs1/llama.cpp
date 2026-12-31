@@ -104,3 +104,34 @@ jobs:
           path: out/
           retention-days: 5
           if-no-files-found: error
+
+  server-tests:
+    # behaviour of the server patch on the CPU backend, with a tiny public model
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libssl-dev ninja-build
+
+      - name: Clone
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF
+          cmake --build build -j "$(nproc)" --target llama-server
+
+      - name: Server tests
+        working-directory: tools/server/tests
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -r requirements.txt
+          LLAMA_SERVER_BIN_PATH="$GITHUB_WORKSPACE/build/bin/llama-server" /tmp/venv/bin/pytest -v -x \
+            unit/test_prefill_quota.py unit/test_completion.py unit/test_share_prompt.py unit/test_kv_preempt.py
