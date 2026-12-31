@@ -1219,6 +1219,9 @@ private:
 
     int n_empty_consecutive = 0;
 
+    // start slot of the prompt pass, rotated each iteration when --prefill-quota is active
+    size_t prefill_rr = 0;
+
     // KV preemption: number of released slots, a paused request retries only after this changes
     uint64_t n_slot_release = 0;
 
@@ -3753,9 +3756,11 @@ private:
         return true;
     }
 
-    void iterate(std::vector<server_slot> & slots, std::function<void(server_slot &)> callback) {
+    void iterate(std::vector<server_slot> & slots, std::function<void(server_slot &)> callback, size_t start = 0) {
+        const size_t n = slots.size();
         for (int pass = 0; pass < 2; ++pass) {
-            for (auto & slot : slots) {
+            for (size_t k = 0; k < n; ++k) {
+                server_slot & slot = slots[(start + k) % n];
                 const bool is_child = slot.is_processing() && slot.task->is_child();
                 if (is_child != (pass == 1)) {
                     continue;
@@ -4343,6 +4348,11 @@ private:
         auto & alora_scale       = batch.alora_scale;
         auto & alora_disabled_id = batch.alora_disabled_id;
 
+        // with a quota, the prompt pass stops after this many tokens while any slot generates
+        const bool    use_quota     = params_base.prefill_quota > 0 && !generating.empty();
+        const int32_t n_prefill     = use_quota ? std::min(n_batch, (int32_t) batch.size() + params_base.prefill_quota) : n_batch;
+        const size_t  prefill_start = use_quota ? prefill_rr : 0;
+
         // next, batch any pending prompts without exceeding n_batch
         if (params_base.cont_batching || batch.size() == 0) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
@@ -4355,6 +4365,11 @@ private:
                 if (!slot.is_processing() || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
                     return;
                 }
+
+                // the quota only limits prompt tokens, decode and preempted recompute are not counted
+                // a prompt that cannot be split (embeddings, rerank) or a decision reads its outputs from one batch, so it ignores the quota
+                const bool quota_slot = slot.can_split() && slot.task->type != SERVER_TASK_TYPE_DECISION;
+                const bool over_quota = batch.size() >= n_prefill && quota_slot;
 
                 // check if we can batch this slot with the previous one
                 if (slot_batched && !slot_batched->can_batch_with(slot)) {
@@ -4396,6 +4411,10 @@ private:
 
                 // this slot still has a prompt to be processed
                 if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
+                    if (over_quota) {
+                        return; // quota used, try again next iteration
+                    }
+
                     const auto & input_tokens = slot.task->tokens;
 
                     // used to determine the number of tokens added to the batch for the current slot
@@ -4837,7 +4856,8 @@ private:
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
                     // add prompt tokens for processing in the current batch
-                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
+                    const int32_t n_prompt_max = quota_slot ? n_prefill : n_batch;
+                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_prompt_max) {
                         // get next token to process
                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                         if (cur_tok == LLAMA_TOKEN_NULL) {
@@ -4975,7 +4995,11 @@ private:
                 if (!slot_batched) {
                     slot_batched = &slot;
                 }
-            });
+            }, prefill_start);
+
+            if (use_quota && !slots.empty()) {
+                prefill_rr = (prefill_rr + 1) % slots.size();
+            }
         }
     }
 

@@ -1745,6 +1745,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_UBATCH"));
     add_opt(common_arg(
+        {"--prefill-quota"}, "N",
+        string_format("max prompt tokens per batch while a slot generates (default: %d, 0 = no limit)", params.prefill_quota),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("prefill-quota must be non-negative");
+            }
+            params.prefill_quota = value;
+        }
+    ).set_env("LLAMA_ARG_PREFILL_QUOTA").set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--keep"}, "N",
         string_format("number of tokens to keep from the initial prompt (default: %d, -1 = all)", params.n_keep),
         [](common_params & params, int value) {
