@@ -72,7 +72,7 @@ jobs:
             -DLLAMA_OPENSSL=OFF
           time cmake --build build -j "$(nproc)" --target \
             llama-server llama-bench llama-batched-bench llama-perplexity \
-            test-backend-ops test-quantize-fns test-speculative-rejection-sampling
+            test-backend-ops test-sampling test-grammar-parser
 
       - name: Check device code
         run: |
@@ -85,8 +85,8 @@ jobs:
       - name: Tests without a GPU
         run: |
           ./build/bin/llama-server --version
-          ./build/bin/test-quantize-fns
-          ./build/bin/test-speculative-rejection-sampling
+          ./build/bin/test-sampling
+          ./build/bin/test-grammar-parser
 
       - name: Pack
         run: |
