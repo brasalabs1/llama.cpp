@@ -1,0 +1,139 @@
+name: RTX 2060 build (sm_75)
+
+# Fork-only experiment build. Proves that the tree compiles and that the GPU-free
+# tests pass. It does not measure performance.
+
+on:
+  pull_request:
+    branches: [rtx2060-base]
+    paths:
+      - .github/workflows/rtx2060-build.yml
+      - CMakeLists.txt
+      - cmake/**
+      - common/**
+      - ggml/**
+      - include/**
+      - src/**
+      - tests/**
+      - tools/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rtx2060-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  build:
+    # only branches of this fork, never pull requests from other repositories
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    container: nvidia/cuda:12.8.2-devel-ubuntu24.04@sha256:38ce689230907646c84d57c37653259f8a021ba8c1b1525fa2a0d9654cc895e0
+
+    steps:
+      - name: Dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates cmake git ninja-build
+
+      - name: Clone
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          # same options as the official ubuntu-cuda release, with one real architecture
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_CUDA=ON \
+            -DGGML_CUDA_NCCL=OFF \
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3 \
+            -DCMAKE_CUDA_ARCHITECTURES=75-real \
+            -DLLAMA_BUILD_NUMBER=13853 \
+            -DLLAMA_USE_PREBUILT_UI=OFF \
+            -DLLAMA_OPENSSL=OFF
+          time cmake --build build -j "$(nproc)" --target \
+            llama-server llama-bench llama-batched-bench llama-perplexity \
+            test-backend-ops test-sampling test-grammar-parser
+
+      - name: Check device code
+        run: |
+          lib=$(readlink -f build/bin/libggml-cuda.so)
+          cuobjdump --list-elf "$lib" | grep -oE 'sm_[0-9]+a?' | sort | uniq -c | tee elf.txt
+          cuobjdump --list-ptx "$lib" | grep -oE 'sm_[0-9]+a?' | sort | uniq -c | tee ptx.txt || true
+          test "$(awk '{print $2}' elf.txt)" = sm_75
+          test ! -s ptx.txt
+
+      - name: Tests without a GPU
+        run: |
+          ./build/bin/llama-server --version
+          ./build/bin/test-sampling
+          ./build/bin/test-grammar-parser
+
+      - name: Pack
+        run: |
+          name="llama-rtx2060-${HEAD_SHA:0:12}"
+          cp LICENSE build/bin/
+          printf 'commit %s\nbase 12994e6f6b5456ad374b9f48846cbfe493cbae04\ncuda 12.8.2\narch 75-real\n' "$HEAD_SHA" > build/bin/BUILD.txt
+          mkdir out
+          tar -czf "out/$name.tar.gz" --transform "s,^\.,$name," -C build/bin .
+          (cd out && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256")
+
+      - name: Upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: llama-rtx2060-${{ github.event.pull_request.head.sha }}
+          path: out/
+          retention-days: 5
+          if-no-files-found: error
+
+  server-tests:
+    # behaviour of the server patch on the CPU backend, with a tiny public model
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libssl-dev ninja-build
+
+      - name: Clone
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF
+          cmake --build build -j "$(nproc)" --target llama-server
+
+      # the deselected test needs a Phi-3.5 model that the presets do not download
+      - name: Server tests
+        working-directory: tools/server/tests
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -r requirements.txt
+          LLAMA_SERVER_BIN_PATH="$GITHUB_WORKSPACE/build/bin/llama-server" /tmp/venv/bin/pytest -v \
+            --deselect unit/test_completion.py::test_completion_stream_with_openai_library_stops \
+            unit/test_prefill_quota.py unit/test_completion.py unit/test_share_prompt.py unit/test_kv_preempt.py
